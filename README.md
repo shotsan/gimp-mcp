@@ -164,7 +164,6 @@ The MCP server opens a new TCP connection per command (thread-safe, no connectio
 ```
 gimp-mcp/
 ├── gimp_mcp_server.py       # MCP server (runs outside GIMP, talks to Script-Fu)
-├── gimp_mcp_plugin.py       # Optional GIMP plugin (alternative to Script-Fu server)
 ├── gimp3_pdb_reference.md   # Complete PDB reference for AI models
 ├── server_config.json       # mcp-cli configuration
 ├── LICENSE

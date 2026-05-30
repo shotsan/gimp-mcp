@@ -8,7 +8,7 @@ GIMP 3 Script-Fu server protocol:
   Request:  'G'(1) + length(uint16-BE) + script(utf-8)
   Response: magic(1) + error(1) + length(uint16-BE) + body(utf-8)
 
-All PDB calls below are VERIFIED working against GIMP 3.2.4.
+All PDB calls verified against GIMP 3.2.4.
 """
 
 from __future__ import annotations
@@ -20,98 +20,127 @@ log = logging.getLogger("gimp-mcp")
 
 GIMP_HOST, GIMP_PORT = "localhost", 9876
 
-# ─── Script-Fu client ────────────────────────────────────────────────────────
+# ─── Script-Fu client (persistent connection with auto-reconnect) ─────────────
 
 class ScriptFuClient:
+    """Thread-safe persistent TCP connection to GIMP's Script-Fu server."""
+
     def __init__(self, host=GIMP_HOST, port=GIMP_PORT):
-        self._host, self._port = host, port
+        self._host = host
+        self._port = port
         self._lock = threading.Lock()
+        self._sock: socket.socket | None = None
+
+    def _connect(self):
+        """Establish connection if not already connected."""
+        if self._sock is not None:
+            return
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.settimeout(30.0)
+        try:
+            s.connect((self._host, self._port))
+            self._sock = s
+            log.info("Connected to GIMP Script-Fu on %s:%d", self._host, self._port)
+        except OSError as exc:
+            self._sock = None
+            raise ConnectionError(
+                f"Cannot reach GIMP Script-Fu server on {self._host}:{self._port}. "
+                "Open GIMP → Filters → Script-Fu → Start Server... (port 9876)"
+            ) from exc
+
+    def _disconnect(self):
+        if self._sock:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+            self._sock = None
 
     def call(self, script: str) -> str:
+        """Send script, return result. Retries once on broken connection."""
         with self._lock:
-            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            s.settimeout(30.0)
-            try:
-                s.connect((self._host, self._port))
-                data = script.encode("utf-8")
-                s.sendall(b"G" + struct.pack(">H", len(data)) + data)
-                header = self._recv(s, 4)
-                is_error = header[1]
-                length = struct.unpack(">H", header[2:4])[0]
-                body = self._recv(s, length).decode("utf-8")
-                if is_error:
-                    raise RuntimeError(body)
-                return body
-            finally:
-                s.close()
+            for attempt in range(2):
+                try:
+                    self._connect()
+                    data = script.encode("utf-8")
+                    self._sock.sendall(b"G" + struct.pack(">H", len(data)) + data)
+                    header = self._recv(4)
+                    is_error = header[1]
+                    length = struct.unpack(">H", header[2:4])[0]
+                    body = self._recv(length).decode("utf-8")
+                    if is_error:
+                        raise RuntimeError(body)
+                    return body
+                except (OSError, ConnectionError) as exc:
+                    log.warning("Connection error (attempt %d): %s", attempt + 1, exc)
+                    self._disconnect()
+                    if attempt == 1:
+                        raise ConnectionError(
+                            f"Lost connection to GIMP: {exc}. "
+                            "Is Script-Fu server still running?"
+                        ) from exc
+        return ""  # unreachable
 
-    @staticmethod
-    def _recv(s, n):
+    def _recv(self, n: int) -> bytes:
+        """Receive exactly n bytes with timeout protection."""
+        assert self._sock
         buf = b""
         while len(buf) < n:
-            chunk = s.recv(n - len(buf))
+            chunk = self._sock.recv(n - len(buf))
             if not chunk:
-                raise ConnectionError("GIMP closed connection")
+                raise ConnectionError("GIMP closed connection unexpectedly")
             buf += chunk
         return buf
 
+
 _sf = ScriptFuClient()
+
+
+def _escape_sf_string(s: str) -> str:
+    """Escape a string for safe embedding in a Script-Fu double-quoted string."""
+    return s.replace("\\", "\\\\").replace('"', '\\"')
+
 
 def sf(script: str) -> str:
     """Run Script-Fu, return raw result."""
     return _sf.call(script)
 
+
+# ─── Helpers ──────────────────────────────────────────────────────────────────
+
+def _get_active_drawable(image_id: int) -> int:
+    """Get first selected drawable from an image."""
+    raw = sf(f"(car (gimp-image-get-selected-drawables {image_id}))")
+    raw = raw.strip()
+    if raw.startswith("#(") and raw.endswith(")"):
+        inner = raw[2:-1].strip()
+        if inner:
+            return int(inner.split()[0])
+    raise RuntimeError(f"No active drawable on image {image_id}. Select a layer first.")
+
+
+def _parse_vector(raw: str) -> list[int]:
+    """Parse Script-Fu vector result like '(#(1 2 3))' or '(#())' into list of ints."""
+    raw = raw.strip()
+    if raw.startswith("(") and raw.endswith(")"):
+        raw = raw[1:-1].strip()
+    if raw.startswith("#(") and raw.endswith(")"):
+        inner = raw[2:-1].strip()
+        if not inner:
+            return []
+        return [int(x) for x in inner.split()]
+    return []
+
+
 # ─── MCP Server ──────────────────────────────────────────────────────────────
 
 mcp = FastMCP("gimp")
-
-# ════════════════════════════════════════════════════════════════════════════════
-# VERIFIED GIMP 3.2.4 PDB PROCEDURES:
-#
-# gimp-get-images              → (#(id1 id2 ...)) or (#())
-# gimp-image-new w h RGB       → (id)
-# gimp-image-get-width id      → (w)
-# gimp-image-get-height id     → (h)
-# gimp-image-get-file id       → ("path")
-# gimp-image-get-layers id     → (#(lid1 lid2 ...))
-# gimp-image-get-selected-drawables id → (#(did ...))
-# gimp-image-insert-layer img layer parent pos → (#t)
-# gimp-image-remove-layer img layer → (#t)
-# gimp-image-scale img w h     → (#t)
-# gimp-image-crop img w h x y  → (#t)
-# gimp-image-flip img orient   → (#t)  orient: 0=horiz, 1=vert
-# gimp-image-rotate img type   → (#t)  type: 0=90, 1=180, 2=270
-# gimp-image-flatten img       → (layer-id)
-# gimp-image-undo-enable img   → (prev)
-# gimp-image-undo-group-start img → (#t)
-# gimp-image-undo-group-end img   → (#t)
-# gimp-layer-new img name w h type opacity mode → (id)
-#   type: RGB-IMAGE, RGBA-IMAGE   mode: LAYER-MODE-NORMAL
-# gimp-item-get-name id        → ("name")
-# gimp-display-new img         → (display-id)
-# gimp-displays-flush          → (#t)
-# gimp-file-load RUN-NONINTERACTIVE path → (img-id)
-# gimp-file-save RUN-NONINTERACTIVE img path → (#t)
-# gimp-context-set-foreground color → (#t)  color: "red" or '(r g b)
-# gimp-drawable-edit-fill drawable fill-type → (#t)
-# gimp-drawable-brightness-contrast drawable brightness contrast → (#t)
-#   brightness/contrast: float -1.0 to 1.0
-# gimp-drawable-hue-saturation drawable range hue light sat overlap → (#t)
-# gimp-drawable-get-width drawable → (w)
-# gimp-drawable-filter-new drawable "gegl:op" "" → (filter-id)
-# gimp-drawable-filter-configure filter-id key val key val ... → ()
-# gimp-fonts-get-list "pattern" → (#(font-id ...))
-# gimp-resource-get-name id    → ("name")
-# gimp-text-font img drawable x y text size font-id → (layer-id)
-# ════════════════════════════════════════════════════════════════════════════════
 
 
 @mcp.tool()
 def list_images() -> str:
     """List all open images in GIMP. Returns JSON array with id and filename."""
-    raw = sf("(gimp-get-images)")
-    # Parse (#(1 2 3)) or (#())
-    ids = _parse_vector(raw)
+    ids = _parse_vector(sf("(gimp-get-images)"))
     images = []
     for img_id in ids:
         name = sf(f"(car (gimp-image-get-file {img_id}))").strip('"')
@@ -147,7 +176,7 @@ def create_image(width: int, height: int) -> str:
     img = int(sf(f"(car (gimp-image-new {width} {height} RGB))"))
     lyr = int(sf(f'(car (gimp-layer-new {img} "Background" {width} {height} RGB-IMAGE 100 LAYER-MODE-NORMAL))'))
     sf(f"(gimp-image-insert-layer {img} {lyr} 0 -1)")
-    sf(f"(gimp-context-set-foreground \"white\")")
+    sf('(gimp-context-set-foreground "white")')
     sf(f"(gimp-drawable-edit-fill {lyr} FILL-FOREGROUND)")
     sf(f"(gimp-display-new {img})")
     sf("(gimp-displays-flush)")
@@ -161,7 +190,8 @@ def load_image(path: str) -> str:
     Args:
         path: Absolute path to image file.
     """
-    img = int(sf(f'(car (gimp-file-load RUN-NONINTERACTIVE "{path}"))'))
+    safe_path = _escape_sf_string(path)
+    img = int(sf(f'(car (gimp-file-load RUN-NONINTERACTIVE "{safe_path}"))'))
     sf(f"(gimp-display-new {img})")
     sf("(gimp-displays-flush)")
     name = sf(f"(car (gimp-image-get-file {img}))").strip('"')
@@ -176,7 +206,8 @@ def save_image(image_id: int, path: str) -> str:
         image_id: GIMP image ID.
         path:     Absolute destination path.
     """
-    sf(f'(gimp-file-save RUN-NONINTERACTIVE {image_id} "{path}")')
+    safe_path = _escape_sf_string(path)
+    sf(f'(gimp-file-save RUN-NONINTERACTIVE {image_id} "{safe_path}")')
     return json.dumps({"saved": path})
 
 
@@ -259,9 +290,10 @@ def add_layer(image_id: int, name: str = "New Layer") -> str:
         image_id: GIMP image ID.
         name:     Layer name.
     """
+    safe_name = _escape_sf_string(name)
     w = int(sf(f"(car (gimp-image-get-width {image_id}))"))
     h = int(sf(f"(car (gimp-image-get-height {image_id}))"))
-    lyr = int(sf(f'(car (gimp-layer-new {image_id} "{name}" {w} {h} RGBA-IMAGE 100 LAYER-MODE-NORMAL))'))
+    lyr = int(sf(f'(car (gimp-layer-new {image_id} "{safe_name}" {w} {h} RGBA-IMAGE 100 LAYER-MODE-NORMAL))'))
     sf(f"(gimp-image-insert-layer {image_id} {lyr} 0 -1)")
     sf("(gimp-displays-flush)")
     return json.dumps({"id": lyr, "name": name})
@@ -348,9 +380,9 @@ def add_text(image_id: int, text: str, x: int = 0, y: int = 0, size: int = 24) -
         y:        Y position (default 0).
         size:     Font size in pixels (default 24).
     """
-    # Get first available Sans-like font
+    safe_text = _escape_sf_string(text)
     font_id = int(sf('(vector-ref (car (gimp-fonts-get-list "Sans")) 0)'))
-    layer_id = int(sf(f'(car (gimp-text-font {image_id} -1 {x} {y} "{text}" {size} {font_id}))'))
+    layer_id = int(sf(f'(car (gimp-text-font {image_id} -1 {x} {y} "{safe_text}" {size} {font_id}))'))
     sf("(gimp-displays-flush)")
     return json.dumps({"text_layer_id": layer_id, "text": text})
 
@@ -363,35 +395,6 @@ def run_scriptfu(script: str) -> str:
         script: Valid Script-Fu expression e.g. '(car (gimp-version))'
     """
     return sf(script)
-
-
-# ─── Helpers ──────────────────────────────────────────────────────────────────
-
-def _get_active_drawable(image_id: int) -> int:
-    """Get first selected drawable from an image."""
-    raw = sf(f"(car (gimp-image-get-selected-drawables {image_id}))")
-    # Returns #(id) — a vector. Extract first element.
-    raw = raw.strip()
-    if raw.startswith("#(") and raw.endswith(")"):
-        inner = raw[2:-1].strip()
-        if inner:
-            return int(inner.split()[0])
-    raise RuntimeError(f"No active drawable on image {image_id}")
-
-
-def _parse_vector(raw: str) -> list[int]:
-    """Parse Script-Fu vector result like '(#(1 2 3))' or '(#())' into list of ints."""
-    raw = raw.strip()
-    # Strip outer parens: (#(1 2 3)) → #(1 2 3)
-    if raw.startswith("(") and raw.endswith(")"):
-        raw = raw[1:-1].strip()
-    # Parse #(1 2 3) → [1, 2, 3]
-    if raw.startswith("#(") and raw.endswith(")"):
-        inner = raw[2:-1].strip()
-        if not inner:
-            return []
-        return [int(x) for x in inner.split()]
-    return []
 
 
 # ─── Entry point ──────────────────────────────────────────────────────────────
