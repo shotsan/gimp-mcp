@@ -1,158 +1,228 @@
-# GIMP-MCP: Integrating GIMP with AI through Model Context Protocol
+# gimp-mcp
 
-**GIMP-MCP** is an initiative to integrate the **Model Context Protocol (MCP)** into the GNU Image Manipulation Program (GIMP), enabling seamless interaction between GIMP and AI models. This integration allows users to harness advanced AI capabilities directly within GIMP, enhancing image editing workflows with intelligent automation and context-aware operations.
+AI-powered control of GIMP 3.x through the Model Context Protocol (MCP).
 
-## Table of Contents
+Talk to GIMP in natural language. Create images, apply filters, manipulate layers, draw shapes — all driven by an AI model through a standardized tool interface.
 
-- [Introduction](#introduction)
-- [Features](#features)
-- [Installation](#installation)
-  - [Prerequisites](#prerequisites)
-  - [Setting Up the MCP Server](#setting-up-the-mcp-server)
-  - [Integrating MCP with GIMP](#integrating-mcp-with-gimp)
-- [Usage Examples](#usage-examples)
-  - [AI-Powered Background Removal](#ai-powered-background-removal)
-  - [Image Inpainting with AI](#image-inpainting-with-ai)
-- [Human-AI Interaction Prompts](#human-ai-interaction-prompts)
-- [Available API Commands](#available-api-commands)
-- [Contributing](#contributing)
-- [License](#license)
-- [Acknowledgments](#acknowledgments)
+## How it works
 
-## Introduction
+```
+┌─────────────┐       stdio/MCP        ┌──────────────────┐      TCP:9876       ┌──────────────────┐
+│  AI Client  │ ◄──────────────────────► │  gimp_mcp_server │ ◄──────────────────► │  GIMP 3 Script-Fu│
+│  (mcp-cli,  │    JSON-RPC over stdin   │     (Python)     │   GIMP 3 protocol   │     Server       │
+│  Claude,    │    /stdout               │                  │   (binary framed)   │  (built-in)      │
+│  Cursor...) │                          │  16+ MCP tools   │                     │  900+ PDB procs  │
+└─────────────┘                          └──────────────────┘                     └──────────────────┘
+```
 
-The **Model Context Protocol (MCP)** is an open standard developed to facilitate seamless integration between AI systems and external applications. By implementing MCP within GIMP, users can leverage AI models for tasks such as object recognition, style transfer, and automated enhancements, thereby extending GIMP's native functionalities.
+**No plugin installation required.** Uses GIMP's built-in Script-Fu server directly.
 
-## Features
+The MCP server translates tool calls into Script-Fu (Scheme) expressions, sends them to GIMP over a TCP socket, and returns structured results. Any MCP-compatible AI client can drive GIMP.
 
-- **AI Integration**: Connect GIMP with state-of-the-art AI models for enhanced image processing capabilities.
-- **Automated Workflows**: Utilize AI to perform repetitive tasks, allowing for more efficient editing processes.
-- **Context-Aware Operations**: AI models can interpret and manipulate images based on contextual understanding, leading to more intelligent edits.
+## Quick start
 
-## Installation
+### 1. Install the MCP package
 
-### Prerequisites
+```bash
+pip install "mcp[cli]"
+```
 
-Before integrating MCP with GIMP, ensure you have the following:
+### 2. Clone this repo
 
-- **GIMP 2.10** or later installed on your system.
-- **Python 3.x** installed.
-- Basic knowledge of Python scripting and GIMP's plugin architecture.
+```bash
+git clone https://github.com/shotsan/gimp-mcp.git
+cd gimp-mcp
+```
 
-### Setting Up the MCP Server
+### 3. Start the Script-Fu server in GIMP
 
-1. **Clone the MCP Repository**:
-   ```bash
-   git clone https://github.com/modelcontextprotocol/servers.git
-   cd servers
+Open GIMP 3.x, then:
 
-	2.	Install Dependencies:
-Ensure you have the necessary Python libraries:
+**Filters → Script-Fu → Start Server...**
 
-pip install -r requirements.txt
+Leave port at **9876**, click OK. You should see the server start in the terminal where GIMP was launched.
 
+### 4. Run with mcp-cli (or any MCP client)
 
-	3.	Run the MCP Server:
-Start the server to enable communication between GIMP and AI models:
+```bash
+pip install mcp-cli
 
-python mcp_server.py
+# Example with DeepSeek on AWS Bedrock:
+OPENAI_API_KEY=$AWS_BEARER_TOKEN_BEDROCK \
+OPENAI_API_BASE="https://bedrock-mantle.us-east-1.api.aws/v1" \
+mcp-cli chat \
+  --config-file server_config.json \
+  --provider openai_compatible \
+  --model deepseek.v3.2 \
+  --confirm-mode never \
+  --attach gimp3_pdb_reference.md
+```
 
+## Integration with AI clients
 
+### mcp-cli (any model, any provider)
 
-Integrating MCP with GIMP
-	1.	Locate GIMP’s Plugin Directory:
-	•	Linux: ~/.config/GIMP/2.10/plug-ins/
-	•	Windows: C:\Users\<username>\AppData\Roaming\GIMP\2.10\plug-ins\
-	•	macOS: ~/Library/Application Support/GIMP/2.10/plug-ins/
-	2.	Copy the Plugin File:
-Place the gimp_mcp_plugin.py file into GIMP’s plugin directory.
-	3.	Make the Plugin Executable (Linux/macOS):
+```bash
+mcp-cli chat \
+  --config-file server_config.json \
+  --provider openai_compatible \
+  --model <your-model>
+```
 
-chmod +x ~/.config/GIMP/2.10/plug-ins/gimp_mcp_plugin.py
+Set `OPENAI_API_KEY` and `OPENAI_API_BASE` for your provider.
 
+### Claude Desktop
 
-	4.	Restart GIMP:
-Relaunch GIMP to recognize the new plugin. You should see the MCP integration under Filters > AI Tools.
+Edit `~/.config/claude/claude_desktop_config.json`:
 
-Usage Examples
+```json
+{
+  "mcpServers": {
+    "gimp": {
+      "command": "python3",
+      "args": ["/absolute/path/to/gimp_mcp_server.py"]
+    }
+  }
+}
+```
 
-AI-Powered Background Removal
+### Kiro
 
-Leverage AI to automatically remove backgrounds from images:
-	1.	Open an Image:
-	•	Load your desired image into GIMP.
-	2.	Initiate Background Removal:
-	•	Navigate to Filters > AI Tools > Remove Background.
-	•	The AI model will process the image and remove the background intelligently.
+Add to `.kiro/settings/mcp.json`:
 
-Image Inpainting with AI
+```json
+{
+  "mcpServers": {
+    "gimp": {
+      "command": "python3",
+      "args": ["/absolute/path/to/gimp_mcp_server.py"]
+    }
+  }
+}
+```
 
-Fill missing or corrupted parts of an image using AI-based inpainting:
-	1.	Select the Area to Inpaint:
-	•	Use GIMP’s selection tools to highlight the area needing inpainting.
-	2.	Apply AI Inpainting:
-	•	Go to Filters > AI Tools > Inpaint Selection.
-	•	The AI model will reconstruct the selected area based on surrounding content.
+### 5ire
 
-Human-AI Interaction Prompts
+Add the server in the MCP panel:
+- Command: `python3`
+- Args: `/absolute/path/to/gimp_mcp_server.py`
 
-To effectively utilize AI within GIMP via MCP, consider the following interaction prompts:
-	•	Object Recognition:
-	•	Prompt: “Identify and select all objects in the image.”
-	•	AI Response: The AI highlights and categorizes each object detected.
-	•	Style Transfer:
-	•	Prompt: “Apply Van Gogh’s Starry Night style to the current image.”
-	•	AI Response: The image is transformed to emulate the specified artistic style.
-	•	Image Enhancement:
-	•	Prompt: “Enhance the image resolution and reduce noise.”
-	•	AI Response: The AI upscales the image and applies noise reduction techniques.
+### Any OpenAI-compatible API
 
-Available API Commands
+The server speaks standard MCP over stdio. Point any MCP client at it:
 
-The following are some of the API commands available through the MCP integration:
-	•	gimp_image_new: Create a new image.
-	•	gimp_layer_new: Add a new layer to an image.
-	•	gimp_text_layer_new: Create a new text layer.
-	•	gimp_file_load: Load an image file.
-	•	gimp_file_save: Save the current image to a file.
-	•	gimp_edit_fill: Fill a selection or layer with a specified color.
-	•	gimp_context_set_foreground: Set the foreground color.
-	•	gimp_layer_set_offsets: Set the position of a layer within an image.
+```json
+{
+  "command": "python3",
+  "args": ["/path/to/gimp_mcp_server.py"]
+}
+```
 
-For a comprehensive list of commands and their parameters, refer to the GIMP Python API documentation.
+## Available MCP tools
 
-Contributing
+| Tool | Description |
+|------|-------------|
+| `list_images` | List all open images |
+| `get_image_info` | Width, height, layers of an image |
+| `create_image` | New blank RGB image |
+| `load_image` | Open a file from disk |
+| `save_image` | Export to disk (format from extension) |
+| `flatten_image` | Merge all layers |
+| `resize_image` | Scale to new dimensions |
+| `crop_image` | Crop to rectangle |
+| `flip_image` | Horizontal/vertical flip |
+| `rotate_image` | 90°/180°/270° rotation |
+| `add_layer` | New transparent layer |
+| `delete_layer` | Remove a layer |
+| `set_foreground_color` | Set paint color |
+| `fill_active_drawable` | Fill with foreground color |
+| `brightness_contrast` | Adjust brightness/contrast |
+| `hue_saturation` | Adjust HSL |
+| `add_text` | Add text layer |
+| `run_scriptfu` | Execute ANY Script-Fu expression |
 
-We welcome contributions to enhance GIMP-MCP:
-	1.	Fork the Repository:
-	•	Click the “Fork” button on GitHub.
-	2.	Create a Feature Branch:
+The `run_scriptfu` tool is a universal escape hatch — it can call any of GIMP's 900+ PDB procedures directly. The AI model uses `gimp3_pdb_reference.md` as a reference for correct procedure names.
 
-git checkout -b feature/your-feature-name
+## Protocol details
 
+Communication between the MCP server and GIMP uses the Script-Fu server binary protocol:
 
-	3.	Commit Your Changes:
+**Request:**
+```
+'G' (1 byte) + length (uint16 big-endian) + script (utf-8)
+```
 
-git commit -m "Add feature: your feature description"
+**Response:**
+```
+magic (1 byte) + error (1 byte, 0=success) + length (uint16 big-endian) + body (utf-8)
+```
 
+The MCP server opens a new TCP connection per command (thread-safe, no connection state issues).
 
-	4.	Push to Your Fork:
+## File structure
 
-git push origin feature/your-feature-name
+```
+gimp-mcp/
+├── gimp_mcp_server.py       # MCP server (runs outside GIMP, talks to Script-Fu)
+├── gimp_mcp_plugin.py       # Optional GIMP plugin (alternative to Script-Fu server)
+├── gimp3_pdb_reference.md   # Complete PDB reference for AI models
+├── server_config.json       # mcp-cli configuration
+├── LICENSE
+└── README.md
+```
 
+## Extending
 
-	5.	Submit a Pull Request:
-	•	Describe your changes and submit for review.
+To add new capabilities, you have two choices:
 
-License
+**1. Add a named MCP tool** (for common operations):
 
-This project is licensed under the MIT License. See the LICENSE file for details.
+```python
+@mcp.tool()
+def sharpen_image(image_id: int, amount: float = 0.5) -> str:
+    """Sharpen the active drawable."""
+    d = _get_active_drawable(image_id)
+    sf(f'(gimp-drawable-brightness-contrast {d} 0.0 {amount})')
+    sf("(gimp-displays-flush)")
+    return json.dumps({"sharpened": image_id})
+```
 
-Acknowledgments
+**2. Use run_scriptfu** (for anything — the AI composes the script):
 
-We extend our gratitude to the developers and researchers who have contributed to integrating AI capabilities within GIMP, making advanced image editing accessible to all.
+The model can call any GIMP procedure through `run_scriptfu`. Add procedures to `gimp3_pdb_reference.md` so the model knows about them.
 
-⸻
+## Requirements
 
-Note: The integration of MCP with GIMP is an ongoing project. For the latest updates and community support, visit our discussion forum.
+- GIMP 3.0+ (tested on 3.2.4)
+- Python 3.10+
+- `mcp` package (`pip install "mcp[cli]"`)
+- An MCP-compatible AI client
 
+## Supported GIMP installations
+
+| Installation | Script-Fu server path | Notes |
+|---|---|---|
+| System package | Just works | GIMP from apt/dnf |
+| Flatpak | Just works | `flatpak run org.gimp.GIMP` |
+| AppImage | Just works | Download from gimp.org |
+| Snap | May need `--network` plug | Snap sandboxing |
+
+The Script-Fu server binds to `localhost:9876` — no firewall or network config needed.
+
+## Troubleshooting
+
+**"Cannot reach GIMP Script-Fu server"**
+→ In GIMP: Filters → Script-Fu → Start Server... → OK
+
+**Model uses wrong procedure names**
+→ Attach `gimp3_pdb_reference.md` with `--attach` flag. Contains all verified GIMP 3 procedure names.
+
+**"No tool calls but found tool output" (400 error)**
+→ Conversation state corrupted. Exit chat (`Ctrl+C`) and restart. Use `--confirm-mode never` to prevent this.
+
+**Script-Fu returns "#\<EOF\>"**
+→ The Script-Fu server process is stale. Kill it, restart GIMP, start the server again.
+
+## License
+
+MIT

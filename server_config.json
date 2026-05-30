@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "gimp": {
+      "command": "python3",
+      "args": ["/home/santosh/gimp-mcp/gimp_mcp_server.py"]
+    }
+  }
+}
